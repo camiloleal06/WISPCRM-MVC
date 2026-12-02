@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sysred-v1';
+const CACHE_NAME = 'sysred-v5';
 const STATIC_ASSETS = [
     '/index.html',
     '/dist/css/adminlte.min.css',

@@ -108,14 +108,15 @@ public class WhatsappMessageService {
             }
 
         } catch (UnknownHostException e) {
-            log.error("No se pudo resolver el host {}. Verificar DNS: {}", uriWhatsappApiSender, e.getMessage());
+            log.error("No se pudo resolver el host {}. Verificar DNS: {}", uriWhatsappApiSender, e.toString());
         } catch (IOException e) {
-            log.error("Error de conexión al enviar {}: {}", tipoMensaje, e.getMessage());
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            log.error("Error de conexión al enviar {}: {}", tipoMensaje, cause.toString());
         } catch (InterruptedException e) {
-            log.error("Envío de {} interrumpido: {}", tipoMensaje, e.getMessage());
-            Thread.currentThread().interrupt(); // restaurar estado de interrupción
+            log.error("Envío de {} interrumpido: {}", tipoMensaje, e.toString());
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
-            log.error("Error inesperado al enviar {}: {}", tipoMensaje, e.getMessage());
+            log.error("Error inesperado al enviar {}: {}", tipoMensaje, e.toString());
         }
     }
 }

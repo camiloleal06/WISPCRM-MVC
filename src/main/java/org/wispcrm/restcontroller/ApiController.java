@@ -423,6 +423,8 @@ public class ApiController {
                     .collect(java.util.stream.Collectors.toList());
 
             int generadas = 0, omitidas = 0;
+            java.util.List<String[]> mensajesWsp = new java.util.ArrayList<>();
+            java.util.List<String> nombresGenerados = new java.util.ArrayList<>();
             for (Cliente cliente : clientes) {
                 if (facturaDao.countFacturaClienteMesActual(cliente.getId()) > 0) {
                     omitidas++;
@@ -439,10 +441,42 @@ public class ApiController {
                 factura.setPeriodo(now.getMonthValue());
                 facturaDao.save(factura);
                 generadas++;
+
+                String msg = String.format(
+                    "\uD83D\uDCCB *Nueva Factura Generada*\n\n" +
+                    "Estimado(a) %s,\n\n" +
+                    "Se ha generado su factura #%d por valor de *$%s*.\n" +
+                    "Fecha l\u00edmite de pago: *%s*\n\n" +
+                    "Realice su pago a trav\u00e9s de:%s\nAtt. SYSRED",
+                    cliente.getNombres() + " " + cliente.getApellidos(),
+                    factura.getId(),
+                    String.format("%,.0f", factura.getValor()),
+                    new java.text.SimpleDateFormat("dd/MM/yyyy").format(venc.getTime()),
+                    org.wispcrm.utils.ConstantMensaje.MEDIOS_DE_PAGO
+                );
+                mensajesWsp.add(new String[]{ cliente.getTelefono(), msg });
+                nombresGenerados.add(cliente.getNombres() + " " + cliente.getApellidos()
+                        + " - $" + String.format("%,.0f", factura.getValor()));
+            }
+
+            // Fire and forget: enviar todos los WhatsApp en background
+            if (!mensajesWsp.isEmpty()) {
+                whatsappService.sendBatchMessages(mensajesWsp);
+
+                // Resumen al grupo
+                StringBuilder resumen = new StringBuilder();
+                resumen.append("\uD83D\uDCCB *Facturaci\u00f3n en Lote*\n");
+                resumen.append("\uD83D\uDCC5 Rango: d\u00edas ").append(diaInicio).append("-").append(diaFin).append("\n");
+                resumen.append("\u2705 Generadas: ").append(generadas).append(" | \u23ED Omitidas: ").append(omitidas).append("\n\n");
+                nombresGenerados.forEach(n -> resumen.append("  \u2022 ").append(n).append("\n"));
+                whatsappService.sendSimpleMessageToGroupWasApiSender(WHATSAPP_GROUP_ID, resumen.toString());
             }
 
             log.info("[FACTURAR_LOTE] Rango dias {}-{} | Clientes: {} | Generadas: {} | Omitidas: {}",
                     diaInicio, diaFin, clientes.size(), generadas, omitidas);
+
+            String[] meses = {"Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"};
+            String periodoStr = meses[now.getMonthValue() - 1] + " " + now.getYear();
 
             Map<String, Object> result = new HashMap<>();
             result.put("status", "ok");
@@ -450,6 +484,8 @@ public class ApiController {
             result.put("generadas", generadas);
             result.put("omitidas", omitidas);
             result.put("total", clientes.size());
+            result.put("periodo", periodoStr);
+            result.put("rangoDias", "Días " + diaInicio + " - " + diaFin);
             return ResponseEntity.ok(result);
         } catch (Exception e) {
             return ResponseEntity.internalServerError().body(Map.of("status", "error", "message", "Error en facturación: " + e.getMessage()));
@@ -481,19 +517,18 @@ public class ApiController {
 
     @org.springframework.transaction.annotation.Transactional
     @PutMapping("/facturas/{id}/pagar")
-    public ResponseEntity<Map<String, String>> pagarFactura(@PathVariable int id) {
+    public ResponseEntity<Map<String, String>> pagarFactura(@PathVariable int id, Authentication auth) {
         try {
             org.wispcrm.modelo.facturas.Factura factura = facturaDao.findById(id).orElse(null);
             if (factura == null) return badRequest("PAGAR_FACTURA", "Factura " + id + " no encontrada");
             factura.setEstado(false);
             facturaDao.save(factura);
-            org.wispcrm.modelo.pagos.Pago pago = org.wispcrm.modelo.pagos.Pago.builder()
-                    .pago(factura.getValor()).saldo(0).factura(factura).build();
-            pagosDao.save(pago);
+            pagosDao.save(org.wispcrm.modelo.pagos.Pago.builder().pago(factura.getValor()).saldo(0).factura(factura).build());
 
             String nombres = factura.getCliente().getNombres() + " " + factura.getCliente().getApellidos();
+            String usuario = auth != null ? auth.getName() : "sistema";
+            String valorStr = String.format("%,.0f", factura.getValor());
 
-            // Notificar al cliente
             if (suspensionNotify) {
                 List<FacturaDto> pendientes = facturaDao.facturasPendientesByCliente(factura.getCliente().getId())
                         .stream().filter(f -> f.getIdFactura() != id).collect(java.util.stream.Collectors.toList());
@@ -501,8 +536,7 @@ public class ApiController {
                 msg.append("\u2705 *Pago Recibido*\n\n");
                 msg.append("Estimado(a) ").append(nombres).append(",\n\n");
                 msg.append("Hemos recibido el pago de su factura #").append(id)
-                   .append(" por valor de $").append(String.format("%,.0f", factura.getValor())).append(".\n");
-
+                   .append(" por valor de $").append(valorStr).append(".\n");
                 if (!pendientes.isEmpty()) {
                     double totalDeuda = pendientes.stream().mapToDouble(FacturaDto::getValorFactura).sum();
                     msg.append("\n\u26A0\uFE0F *A\u00fan tiene facturas pendientes:*\n\n");
@@ -516,17 +550,22 @@ public class ApiController {
                 } else {
                     msg.append("\n\uD83C\uDF89 *No tiene facturas pendientes.* \u00a1Gracias!");
                 }
-                msg.append(org.wispcrm.utils.ConstantMensaje.MEDIOS_DE_PAGO);
-                msg.append("\nAtt. SYSRED");
+                msg.append(org.wispcrm.utils.ConstantMensaje.MEDIOS_DE_PAGO).append("\nAtt. SYSRED");
                 whatsappService.sendSimpleMessageWasenderapi(factura.getCliente().getTelefono(), msg.toString());
-
                 whatsappService.sendSimpleMessageToGroupWasApiSender(WHATSAPP_GROUP_ID,
-                        "\u2705 Pago recibido: " + nombres + " | Factura #" + id
-                        + " | $" + String.format("%,.0f", factura.getValor())
-                        + (pendientes.isEmpty() ? " | Sin deuda" : " | Pendientes: " + pendientes.size()));
+                        "\u2705 Pago recibido: " + nombres + " | Factura #" + id + " | $" + valorStr
+                        + (pendientes.isEmpty() ? " | Sin deuda" : " | Pendientes: " + pendientes.size())
+                        + " | Por: " + usuario);
             }
 
-            return ok("PAGAR_FACTURA", "Pago registrado para factura #" + id + " de " + nombres);
+            Map<String, String> result = new java.util.LinkedHashMap<>();
+            result.put("status", "ok");
+            result.put("cliente", nombres);
+            result.put("factura", String.valueOf(id));
+            result.put("valor", valorStr);
+            result.put("message", "Pago registrado");
+            log.info("[PAGAR_FACTURA] Factura #{} | {} | ${} | Por: {}", id, nombres, valorStr, usuario);
+            return ResponseEntity.ok(result);
         } catch (Exception e) {
             return error("PAGAR_FACTURA", "Error al pagar factura " + id, e);
         }
@@ -552,8 +591,9 @@ public class ApiController {
 
     @org.springframework.transaction.annotation.Transactional
     @PutMapping("/facturas/batch/pagar")
-    public ResponseEntity<Map<String, Object>> pagarBatch(@RequestBody List<Integer> ids) {
+    public ResponseEntity<Map<String, Object>> pagarBatch(@RequestBody List<Integer> ids, Authentication auth) {
         int ok = 0, fail = 0;
+        String usuario = auth != null ? auth.getName() : "sistema";
         for (int id : ids) {
             try {
                 org.wispcrm.modelo.facturas.Factura f = facturaDao.findById(id).orElse(null);
@@ -565,13 +605,14 @@ public class ApiController {
 
                 if (suspensionNotify) {
                     String nombres = f.getCliente().getNombres() + " " + f.getCliente().getApellidos();
+                    String valorStr = String.format("%,.0f", f.getValor());
                     List<FacturaDto> pendientes = facturaDao.facturasPendientesByCliente(f.getCliente().getId())
                             .stream().filter(p -> p.getIdFactura() != id).collect(java.util.stream.Collectors.toList());
                     StringBuilder msg = new StringBuilder();
                     msg.append("\u2705 *Pago Recibido*\n\n");
                     msg.append("Estimado(a) ").append(nombres).append(",\n\n");
                     msg.append("Hemos recibido el pago de su factura #").append(id)
-                       .append(" por valor de $").append(String.format("%,.0f", f.getValor())).append(".\n");
+                       .append(" por valor de $").append(valorStr).append(".\n");
                     if (!pendientes.isEmpty()) {
                         double totalDeuda = pendientes.stream().mapToDouble(FacturaDto::getValorFactura).sum();
                         msg.append("\n\u26A0\uFE0F *A\u00fan tiene facturas pendientes:*\n\n");
@@ -585,17 +626,16 @@ public class ApiController {
                     } else {
                         msg.append("\n\uD83C\uDF89 *No tiene facturas pendientes.* \u00a1Gracias!");
                     }
-                    msg.append(org.wispcrm.utils.ConstantMensaje.MEDIOS_DE_PAGO);
-                    msg.append("\nAtt. SYSRED");
+                    msg.append(org.wispcrm.utils.ConstantMensaje.MEDIOS_DE_PAGO).append("\nAtt. SYSRED");
                     whatsappService.sendSimpleMessageWasenderapi(f.getCliente().getTelefono(), msg.toString());
                     whatsappService.sendSimpleMessageToGroupWasApiSender(WHATSAPP_GROUP_ID,
-                            "\u2705 Pago recibido: " + nombres + " | Factura #" + id
-                            + " | $" + String.format("%,.0f", f.getValor())
-                            + (pendientes.isEmpty() ? " | Sin deuda" : " | Pendientes: " + pendientes.size()));
+                            "\u2705 Pago recibido: " + nombres + " | Factura #" + id + " | $" + valorStr
+                            + (pendientes.isEmpty() ? " | Sin deuda" : " | Pendientes: " + pendientes.size())
+                            + " | Por: " + usuario);
                 }
             } catch (Exception e) { fail++; log.error("[PAGAR_BATCH] Error factura {}: {}", id, e.getMessage()); }
         }
-        log.info("[PAGAR_BATCH] Pagadas: {} | Fallidas: {}", ok, fail);
+        log.info("[PAGAR_BATCH] Pagadas: {} | Fallidas: {} | Por: {}", ok, fail, usuario);
         return ResponseEntity.ok(Map.of("status", "ok", "message", ok + " pagos registrados" + (fail > 0 ? ", " + fail + " fallidos" : "")));
     }
 

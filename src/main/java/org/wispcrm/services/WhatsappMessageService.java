@@ -44,6 +44,17 @@ public class WhatsappMessageService {
         sendHttpRequest(payload, "mensaje simple");
     }
 
+    // -------------------- LOTE FIRE AND FORGET --------------------
+    @Async("threadPoolTaskExecutor")
+    public void sendBatchMessages(java.util.List<String[]> mensajes) {
+        for (String[] entry : mensajes) {
+            Map<String, String> payload = new HashMap<>();
+            payload.put("to", AREA_CODE + entry[0]);
+            payload.put("text", entry[1]);
+            sendHttpRequest(payload, "lote");
+        }
+    }
+
     // -------------------- MENSAJE A GRUPO --------------------
     @Async("threadPoolTaskExecutor")
     public void sendSimpleMessageToGroupWasApiSender(String groupId, String msg) {
@@ -81,6 +92,7 @@ public class WhatsappMessageService {
     private void sendHttpRequest(Map<String, String> payload, String tipoMensaje) {
         try {
             String jsonPayload = mapper.writeValueAsString(payload);
+            log.debug("[WhatsApp] Intentando enviar {} a {} | url={}", tipoMensaje, payload.get("to"), uriWhatsappApiSender);
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(uriWhatsappApiSender))
                     .header(AUTHORIZATION, tokenBearerWhatsappApiSender)
@@ -89,7 +101,11 @@ public class WhatsappMessageService {
                     .build();
 
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            log.info("Envio de {} exitoso: {}", tipoMensaje, response.body());
+            log.info("[WhatsApp] tipo={} | to={} | status={} | body={}",
+                    tipoMensaje, payload.get("to"), response.statusCode(), response.body());
+            if (response.statusCode() >= 400) {
+                log.error("[WhatsApp] Fallo HTTP {} al enviar {}: {}", response.statusCode(), tipoMensaje, response.body());
+            }
 
         } catch (UnknownHostException e) {
             log.error("No se pudo resolver el host {}. Verificar DNS: {}", uriWhatsappApiSender, e.getMessage());
